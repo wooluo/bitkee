@@ -220,4 +220,72 @@ mod tests {
         }
         out
     }
+
+    // 成分基准: cargo test --release bench_split -- --nocapture
+    #[test]
+    fn bench_split() {
+        use std::time::Instant;
+        use sha2::{Digest, Sha256};
+        use ripemd::Ripemd160;
+        let n = 2048;
+        let table = precompute_ig_table(n);
+        let p = point_from_scalar_be(&key_be(0x10000)).unwrap();
+
+        // EC: add_point_batch 吞吐 (black_box 防止相同输入被提升消除)
+        let iters = 100;
+        let t0 = Instant::now();
+        let mut sink = 0u64;
+        for i in 0..iters {
+            let mut p2 = p.clone();
+            p2.x = p2.x.add(&fe_from_be(&key_be(i as u64))); // 每轮输入不同
+            let pts = add_point_batch(std::hint::black_box(&p2), std::hint::black_box(&table));
+            sink += pts[0].x.retrieve().as_words()[0];
+        }
+        let dt = t0.elapsed().as_secs_f64();
+        println!(
+            "EC  add_point_batch: {:>5.1} ms/batch  →  {:>8.1}K points/s/core (sink={})",
+            dt / iters as f64 * 1000.0,
+            (iters * n) as f64 / dt / 1000.0,
+            sink % 1000
+        );
+
+        // 哈希: hash160(33B) 吞吐
+        let cpk = compressed_pubkey(&table[0]);
+        let rounds = 200_000;
+        let t1 = Instant::now();
+        let mut h = [0u8; 20];
+        let mut acc = 0u64;
+        for i in 0..rounds {
+            let mut d = cpk;
+            d[1] ^= i as u8;
+            let s = Sha256::digest(std::hint::black_box(&d));
+            let r = Ripemd160::digest(&s);
+            h.copy_from_slice(&r);
+            acc = acc.wrapping_add(r[0] as u64);
+        }
+        let dt1 = t1.elapsed().as_secs_f64();
+        println!(
+            "SHA  hash160(33B):          →  {:>8.1}K hash/s/core (last {:02x}, acc={})",
+            rounds as f64 / dt1 / 1000.0,
+            h[0],
+            acc % 1000
+        );
+
+        // 场乘: 单个 DynResidue.mul 基准
+        let a = fe_from_be(&hex32(GX_HEX));
+        let b = fe_from_be(&hex32(GY_HEX));
+        let m = 100_000;
+        let t2 = Instant::now();
+        let mut acc = a;
+        for _ in 0..m {
+            acc = acc.mul(&b);
+        }
+        let dt2 = t2.elapsed().as_secs_f64();
+        println!(
+            "Fp  DynResidue.mul:   {:.1} ns/op  →  {:>8.1}M mul/s/core",
+            dt2 / m as f64 * 1e9,
+            m as f64 / dt2 / 1e6
+        );
+        assert!(sink + h[0] as u64 + acc.retrieve().as_words()[0] > 0);
+    }
 }

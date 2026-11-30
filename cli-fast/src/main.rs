@@ -61,8 +61,9 @@ struct Found {
 
 // ── hashing / addresses ──
 fn hash160(data: &[u8]) -> [u8; 20] {
-    let sha = Sha256::digest(data);
-    let rmd = Ripemd160::digest(&sha);
+    // SHA256 走 ring: aarch64/x86_64 均使用硬件 SHA 指令, 纯软件实现快 ~3-4x
+    let sha = ring::digest::digest(&ring::digest::SHA256, data);
+    let rmd = Ripemd160::digest(sha.as_ref());
     let mut out = [0u8; 20];
     out.copy_from_slice(&rmd);
     out
@@ -277,12 +278,19 @@ fn run(puzzle: &puzzles::Puzzle, threads: usize, mode: Mode, intensity: Intensit
     ctrlc::set_handler(move || sc.found.store(true, Ordering::Relaxed)).ok();
 
     let mut last = 0u64;
+    let mut last_print = Instant::now();
+    // 轮询 25ms(而非睡 1s): 找到钥匙后主线程能立刻响应,
+    // 否则小谜题的速率统计会被这个睡眠污染, 自动转账也会白白延迟 ~1s
     while !state.found.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(1000));
+        thread::sleep(Duration::from_millis(25));
         // все потоки завершились (sequential дошёл до конца)?
         if handles.iter().all(|h| h.is_finished()) {
             break;
         }
+        if last_print.elapsed() < Duration::from_millis(1000) {
+            continue;
+        }
+        last_print = Instant::now();
         let cur = state.checked.load(Ordering::Relaxed);
         let since = cur.saturating_sub(last);
         last = cur;
