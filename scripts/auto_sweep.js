@@ -7,8 +7,15 @@
 // 安全: 私钥只在本机用于签名, 发出去的只有签名后的交易
 // ============================================================
 const { createRequire } = require('module');
-const req = createRequire('/Users/wooluo/DEV/bitkee/package.json');
-const bitcoin = req('bitcoinjs-lib');
+// 以脚本自身位置为起点向上找 node_modules（脚本在仓库 scripts/ 内即可用，跨平台）
+const req = createRequire(__filename);
+let bitcoin;
+try {
+  bitcoin = req('bitcoinjs-lib');
+} catch (e) {
+  console.error('[AutoSweep] 找不到 bitcoinjs-lib —— 请先在仓库根目录运行: npm install');
+  process.exit(1);
+}
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
@@ -40,19 +47,21 @@ async function main() {
     }];
   } else {
     const r = await fetch(`https://blockchain.info/unspent?active=${foundAddress}`);
-    if (!r.ok) {
-      log('② 该地址当前没有可花的 UTXO (HTTP ' + r.status + ') —— 无钱可扫, 结束');
-      log('   (测试谜题/空地址属预期结果)');
-      return;
-    }
-    const data = await r.json();
-    utxos = (data.unspent_outputs || []).map(u => ({
+    let data = null;
+    if (r.ok) data = await r.json().catch(() => null);
+    utxos = data && Array.isArray(data.unspent_outputs)
+      ? data.unspent_outputs.map(u => ({
       // blockchain.info 返回的 tx_hash 是人类可读的大端序,
       // bitcoinjs 需要内部小端序, 必须字节反转 (经典坑)
       txid: u.tx_hash.match(/../g).reverse().join(''),
       vout: u.tx_output_n,
       value: u.value
-    }));
+      }))
+      : [];
+    if (utxos.length === 0) {
+      log('② 该地址当前没有可花的余额 (无钱可扫) —— 测试谜题/空地址属预期');
+      return;
+    }
     log(`② 取到 ${utxos.length} 个 UTXO, 合计 ${utxos.reduce((s, u) => s + u.value, 0) / 1e8} BTC`);
   }
 
